@@ -349,18 +349,35 @@ def update_auto_annotation(tutor_model, example, hum_score, dimension):
     example["anno_llm_responses"][tutor_model]['auto_annotation'][dimension] = hum_score
 
 def update_llm_annotation(data, tutor_model, scores, convids, metric) -> None:
-    """Initialize and update auto_annotation with the Humanlikeness score."""
-    
-    if tutor_model == 'Novice':
-        for id in convids:
-            for example in data:
-                if example['conversation_id'] == id:
-                    example["anno_llm_responses"].setdefault(tutor_model, {}).setdefault('llm_annotation', {})
-                    example["anno_llm_responses"][tutor_model]['llm_annotation'][metric] = scores[convids.index(id)]
-    else:
-        for score, example in zip(scores, data):
-            example["anno_llm_responses"].setdefault(tutor_model, {}).setdefault('llm_annotation', {})
-            example["anno_llm_responses"][tutor_model]['llm_annotation'][metric] = score
+    """Attach each judge score to the tutor response evaluated for that ID.
+
+    Prompts may omit conversations that do not contain the requested tutor.
+    Validate the complete association before writing so an incomplete or
+    ambiguous batch cannot partially corrupt the annotations.
+    """
+    if len(scores) != len(convids):
+        raise ValueError("Judge scores and conversation IDs must have equal lengths")
+    requested_ids = set(convids)
+    if len(requested_ids) != len(convids):
+        raise ValueError("Judge batch contains duplicate conversation IDs")
+
+    responses_by_id = {}
+    for example in data:
+        conversation_id = example["conversation_id"]
+        response_data = example.get("anno_llm_responses", {})
+        if conversation_id not in requested_ids or tutor_model not in response_data:
+            continue
+        if conversation_id in responses_by_id:
+            raise ValueError(f"Duplicate tutor response for conversation: {conversation_id}")
+        responses_by_id[conversation_id] = response_data[tutor_model]
+
+    missing_ids = requested_ids - responses_by_id.keys()
+    if missing_ids:
+        raise ValueError(f"No response for tutor {tutor_model!r} in conversations: {sorted(missing_ids)}")
+
+    for conversation_id, score in zip(convids, scores):
+        responses_by_id[conversation_id].setdefault("llm_annotation", {})[metric] = score
+
 
 def validate_tutor_model(tutor_model: str, example: dict) -> None:
     """
